@@ -13,12 +13,23 @@ import { leerLocal, guardarLocal } from '../utilidades/almacenLocal';
 
 // Modo local (prototipo publicado): cuentas guardadas en el navegador, con las
 // mismas cuentas de la app real (scripts/seed-usuarios.mjs + datosDemo.js).
-const CLAVE_USUARIOS = 'rotadores-usuarios-v1';
+const CLAVE_USUARIOS = 'rotadores-usuarios-v2'; // v2 (2026-11-19): claves de las cuentas base renovadas
 // Las cuentas del modo local NO van en el código: se leen de src/datos/usuariosLocales.local.js
 // (archivo fuera de Git, ver usuariosLocales.ejemplo.js). Si no existe, el modo local no tiene cuentas.
 const ARCHIVO_LOCAL = Object.values(import.meta.glob('./usuariosLocales.local.js', { eager: true }))[0];
 const USUARIOS_LOCALES = ARCHIVO_LOCAL?.default || [];
-const usuariosLocales = () => leerLocal(CLAVE_USUARIOS, USUARIOS_LOCALES);
+// Al cambiar de versión, las cuentas base toman sus claves nuevas del archivo y se conservan
+// las cuentas que se hayan creado en este equipo (las de la lista anterior que no están en el archivo).
+const VERSIONES_ANTERIORES = ['rotadores-usuarios-v1'];
+function usuariosLocales() {
+  const actual = leerLocal(CLAVE_USUARIOS, null);
+  if (actual) return actual;
+  const anterior = VERSIONES_ANTERIORES.map((k) => leerLocal(k, null)).find(Boolean) || [];
+  const base = new Set(USUARIOS_LOCALES.map((x) => normaliza(x.Usuario)));
+  const lista = [...USUARIOS_LOCALES, ...anterior.filter((x) => !base.has(normaliza(x.Usuario)))];
+  guardarLocal(CLAVE_USUARIOS, lista);
+  return lista;
+}
 const guardarUsuariosLocales = (lista) => guardarLocal(CLAVE_USUARIOS, lista);
 
 // En el modo local la contraseña nunca se guarda en texto: solo su huella
