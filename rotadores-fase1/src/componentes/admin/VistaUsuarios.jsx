@@ -1,5 +1,5 @@
 import { useContext, useEffect, useState } from 'react';
-import { listarUsuarios, crearUsuario, actualizarUsuario, eliminarUsuario } from '../../datos/usuariosProveedor';
+import { listarUsuarios, crearUsuario, actualizarUsuario, eliminarUsuario, desbloquearUsuario, listarHistorialUsuarios } from '../../datos/usuariosProveedor';
 import { SessionContext } from '../../contexto/SessionContext';
 import { SectionTitle } from '../comunes/SectionTitle';
 import { Cargando } from '../comunes/Cargando';
@@ -24,6 +24,9 @@ function generarClave() {
   return 'Rt' + [0, 1, 2, 3].map((i) => n[i] % 10).join('') + '-' + [4, 5, 6, 7].map((i) => letras[n[i] % letras.length]).join('');
 }
 
+const horaCorta = (iso) => (iso ? new Date(iso).toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit' }) : '');
+const fechaHora = (iso) => (iso ? new Date(iso).toLocaleString('es-CO', { dateStyle: 'short', timeStyle: 'short' }) : '');
+
 export function VistaUsuarios() {
   const sesion = useContext(SessionContext);
   const [usuarios, setUsuarios] = useState([]);
@@ -32,11 +35,25 @@ export function VistaUsuarios() {
   const [guardando, setGuardando] = useState(false);
   const [error, setError] = useState(null);
   const [claveNueva, setClaveNueva] = useState(null); // { nombre, usuario, clave }: se muestra una sola vez
+  const [historial, setHistorial] = useState([]);
 
   async function recargar() {
     setUsuarios(await listarUsuarios());
     setCargando(false);
+    listarHistorialUsuarios().then(setHistorial).catch(() => setHistorial([]));
   }
+
+  async function quitarBloqueo(u) {
+    setError(null);
+    try {
+      await desbloquearUsuario(u.id);
+      recargar();
+    } catch (err) {
+      setError(err.message || 'No se pudo desbloquear la cuenta.');
+    }
+  }
+  const debiles = usuarios.filter((u) => u.ClaveDebil && u.Activo !== 'No');
+  const bloqueados = usuarios.filter((u) => u.BloqueadoHasta);
 
   useEffect(() => {
     recargar();
@@ -86,6 +103,7 @@ export function VistaUsuarios() {
     try {
       await actualizarUsuario(u.id, { Usuario: u.Usuario, Password: clave.trim() });
       setClaveNueva({ nombre: u.Nombre, usuario: u.Usuario, clave: clave.trim() });
+      recargar();
     } catch (err) {
       setError(err.message || 'No se pudo cambiar la contraseña.');
     }
@@ -108,6 +126,14 @@ export function VistaUsuarios() {
       <SectionTitle icono="👥" titulo="Usuarios" sub="Cualquier persona que necesite entrar a la app (Rotador, Supervisor, Programador o Admin) necesita una cuenta aquí." />
 
       <ErrorAviso mensaje={error} />
+
+      {(debiles.length > 0 || bloqueados.length > 0) && (
+        <div className="panel" role="status" style={{ display: 'grid', gap: 4 }}>
+          {bloqueados.length > 0 && <strong>🔒 {bloqueados.length} cuenta(s) bloqueada(s) por intentos fallidos: usa «Desbloquear» si la persona ya recordó su contraseña.</strong>}
+          {debiles.length > 0 && <strong>⚠ {debiles.length} cuenta(s) con contraseña débil: usa «Cambiar contraseña» para asignarles una segura.</strong>}
+          <span className="texto-sub">Una contraseña es débil si tiene menos de 8 caracteres, no mezcla letras y números o es igual al usuario. Se detecta cuando la persona entra.</span>
+        </div>
+      )}
 
       {claveNueva && (
         <div className="panel" role="status" style={{ display: 'grid', gap: 8 }}>
@@ -188,8 +214,18 @@ export function VistaUsuarios() {
                       <option value="Admin">Admin</option>
                     </select>
                   </td>
-                  <td>{u.Activo === 'No' ? 'Inactivo' : 'Activo'}</td>
+                  <td>
+                    {u.Activo === 'No' ? 'Inactivo' : 'Activo'}
+                    {u.BloqueadoHasta && <div className="texto-sub" style={{ color: 'var(--rojo, #c0392b)', fontWeight: 700 }}>🔒 Bloqueado hasta {horaCorta(u.BloqueadoHasta)}</div>}
+                    {u.ClaveDebil && <div className="texto-sub" style={{ color: 'var(--amarillo-texto, #9a6b00)', fontWeight: 700 }}>⚠ Clave débil</div>}
+                    {u.UltimoIngreso && <div className="texto-sub">Último ingreso: {fechaHora(u.UltimoIngreso)}</div>}
+                  </td>
                   <td className="acciones-usuario">
+                    {u.BloqueadoHasta && (
+                      <button className="boton-secundario" onClick={() => quitarBloqueo(u)}>
+                        Desbloquear
+                      </button>
+                    )}
                     <button className="boton-secundario" onClick={() => cambiarClave(u)}>
                       Cambiar contraseña
                     </button>
@@ -207,6 +243,36 @@ export function VistaUsuarios() {
             </tbody>
           </table>
         </div>
+      )}
+
+      {historial.length > 0 && (
+        <details className="panel">
+          <summary style={{ cursor: 'pointer', fontWeight: 800 }}>Historial de cambios a las cuentas ({historial.length})</summary>
+          <div className="tabla-envoltorio" style={{ marginTop: 10 }}>
+            <table className="tabla">
+              <thead>
+                <tr>
+                  <th>Fecha</th>
+                  <th>Hecho por</th>
+                  <th>Acción</th>
+                  <th>Cuenta</th>
+                  <th>Detalle</th>
+                </tr>
+              </thead>
+              <tbody>
+                {historial.map((h) => (
+                  <tr key={h.id}>
+                    <td>{fechaHora(h.Fecha)}</td>
+                    <td>{h.Admin}</td>
+                    <td>{h.Accion}</td>
+                    <td>{h.Usuario}</td>
+                    <td>{h.Detalle}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </details>
       )}
 
       <ActualizarConteosExcel />

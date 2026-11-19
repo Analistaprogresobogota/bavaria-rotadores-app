@@ -80,12 +80,15 @@ node scripts/asignar-clave.mjs admin
   - Gestión de usuarios: solo **Admin**.
   - Un Rotador solo puede registrar a su propio nombre.
 - **Contraseñas cifradas** con scrypt (`scrypt$sal$hash`). Las que estuvieran en texto plano se cifran solas la primera vez que la persona entra. No se aceptan claves débiles: mínimo 8 caracteres, con letras y números, distintas del usuario.
-- **Bloqueo:** 5 intentos fallidos en 15 minutos bloquean ese usuario 15 minutos. Cuenta también para usuarios inexistentes, para no revelar cuáles existen.
+- **Bloqueo:** 5 intentos fallidos en 15 minutos bloquean ese usuario 15 minutos. Cuenta también para usuarios inexistentes, para no revelar cuáles existen. Desde el 19 de noviembre de 2026 queda guardado en la tabla `accesos_rotadores`: sobrevive a reinicios y vale con varias instancias. El Admin puede desbloquear (`POST /usuarios/:id/desbloquear`).
+- **Claves débiles existentes:** al entrar se registra si la contraseña usada es débil; el Admin lo ve en Usuarios junto al último ingreso. (Las claves nuevas débiles ya se rechazan al crearlas o cambiarlas.)
+- **Historial de cuentas:** creación, cambios (nombre, rol, estado, contraseña), desbloqueos y eliminaciones quedan en `historial_usuarios` con quién y cuándo (`GET /usuarios/historial`, solo Admin).
+- **Tablas que la API crea sola:** `accesos_rotadores` e `historial_usuarios` (con `create table if not exists` al arrancar). Si el usuario de la base no tiene permiso de `CREATE`, correr `schema.sql`; mientras tanto el bloqueo sigue funcionando en memoria y la API lo avisa en el registro.
 - **Validación de datos:** números no negativos, fechas reales, textos de máximo 500 caracteres y JSON válido.
 - **Concurrencia:** `PUT /resultado-macro` usa un candado de transacción. Antes, varios dispositivos a la vez chocaban con `duplicate key`.
 
 Límites conocidos:
-- El bloqueo por intentos y los eventos en tiempo real viven en memoria, así que valen para **una sola instancia** de la API.
+- Los eventos en tiempo real viven en memoria, así que valen para **una sola instancia** de la API. (El bloqueo por intentos ya no: está en la base.)
 - La conexión a Azure usa `rejectUnauthorized: false` (ver `src/db.js`).
 
 ## Pruebas
@@ -96,6 +99,10 @@ Límites conocidos:
 - la versión anterior en el puerto 3101 y la nueva en el 3102, con `PGSSL=no`.
 
 Resultado al 2026-11-10: **32/32 PASS** en la versión nueva; la anterior fallaba 21 de esos casos.
+
+`pruebas/pruebas_accesos.py` corre 13 casos del control de accesos contra la API nueva (puerto 3102). Necesita además el usuario de prueba `tdebil` (Rotador, clave `1234` en texto). Resultado al 2026-11-19: **13/13 PASS**.
+
+Nota al repetir `pruebas_api.py` comparando contra la versión del 10 de noviembre (que ya tiene la ruta de eliminar): el caso A18 borra la cuenta primero en la versión anterior, así que la nueva responde 404. Es efecto del orden de la prueba; contra la versión nueva sola, eliminar responde 204.
 
 ## 3. Firewall de Azure
 
@@ -129,6 +136,8 @@ Igual que `api-roturas`: Azure App Service (Node.js), Azure Container Apps, o el
 | POST | `/usuarios` | Crea una cuenta nueva, con contraseña cifrada (Admin). |
 | PATCH | `/usuarios/:id` | Cambia nombre, rol, estado o contraseña (Admin). |
 | DELETE | `/usuarios/:id` | Elimina una cuenta (Admin; no la propia). |
+| POST | `/usuarios/:id/desbloquear` | Quita el bloqueo por intentos fallidos (Admin). |
+| GET | `/usuarios/historial` | Historial de cambios a las cuentas, más reciente primero (Admin). |
 
 ## Nota sobre esto siendo un "piloto→producción"
 

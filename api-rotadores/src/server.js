@@ -7,7 +7,7 @@ import { historialRouter } from './routes/historial.js';
 import { bloqueosRouter } from './routes/bloqueos.js';
 import { resultadoMacroRouter } from './routes/resultadoMacro.js';
 import { usuariosRouter } from './routes/usuarios.js';
-import { exigirSesion } from './seguridad.js';
+import { exigirSesion, asegurarTablasAccesos } from './seguridad.js';
 
 const app = express();
 
@@ -39,6 +39,7 @@ app.use('/resultado-macro', exigirSesion(), resultadoMacroRouter);
 app.use('/usuarios', usuariosRouter);
 
 const PORT = process.env.PORT || 3002;
+await asegurarTablasAccesos();
 app.listen(PORT, () => {
   console.log(`API de Rotadores escuchando en el puerto ${PORT} (esquema: ${SCHEMA})`);
 });

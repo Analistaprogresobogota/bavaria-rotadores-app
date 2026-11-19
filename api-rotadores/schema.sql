@@ -108,6 +108,30 @@ create table if not exists progreso.usuarios_rotadores (
   "CreadoEn" timestamptz not null default now()
 );
 
+-- Control de accesos (igual que Trazza): intentos fallidos y bloqueo guardados
+-- en la base (no se pierden si se reinicia la API), y si la contraseña con la
+-- que entró cada usuario es débil. Una fila por usuario (en minúsculas).
+create table if not exists progreso.accesos_rotadores (
+  "Usuario" text primary key,
+  "Fallos" integer not null default 0,
+  "UltimoFallo" timestamptz,
+  "BloqueadoHasta" timestamptz,
+  "UltimoIngreso" timestamptz,
+  "ClaveDebil" text check ("ClaveDebil" in ('Si', 'No'))
+);
+
+-- Historial de cambios a las cuentas: quién creó, modificó, desactivó,
+-- desbloqueó o eliminó cada usuario. Solo se agregan filas, nunca se editan.
+create table if not exists progreso.historial_usuarios (
+  id text primary key default gen_random_uuid()::text,
+  "Fecha" timestamptz not null default now(),
+  "Admin" text not null,
+  "Accion" text not null,
+  "Usuario" text not null,
+  "Detalle" text
+);
+
 create index if not exists usuarios_rotadores_usuario_idx on progreso.usuarios_rotadores ("Usuario");
 create index if not exists conteos_orden_idx on progreso.conteos ("Orden");
 create index if not exists historial_fechatoma_idx on progreso.historial ("FechaToma" desc);
+create index if not exists historial_usuarios_fecha_idx on progreso.historial_usuarios ("Fecha" desc);

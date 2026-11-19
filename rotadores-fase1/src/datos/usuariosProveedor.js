@@ -183,3 +183,16 @@ export async function eliminarUsuario(id) {
   if (error) throw error;
   return null;
 }
+
+// ---------- Control de accesos (solo con la API: el modo local no tiene servidor) ----------
+// Quita el bloqueo por intentos fallidos de una cuenta.
+export async function desbloquearUsuario(id) {
+  if (!USAR_API || MODO_LOCAL) return null;
+  return solicitud(`/usuarios/${id}/desbloquear`, { method: 'POST', body: '{}' });
+}
+
+// Historial de cambios a las cuentas (quién creó, modificó, desbloqueó o eliminó).
+export async function listarHistorialUsuarios() {
+  if (!USAR_API || MODO_LOCAL) return [];
+  return solicitud('/usuarios/historial');
+}

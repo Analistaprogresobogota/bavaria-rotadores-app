@@ -3,6 +3,7 @@
 // (sin dependencias nuevas).
 import 'dotenv/config';
 import crypto from 'node:crypto';
+import { pool, tabla } from './db.js';
 
 export const ROLES = ['Admin', 'Supervisor', 'Programador', 'Rotador'];
 
@@ -91,26 +92,95 @@ export function claveDebil(clave, usuario = '') {
   return c.length < 8 || !/\p{L}/u.test(c) || !/\d/.test(c) || COMUNES.includes(c) || c === String(usuario).toLowerCase();
 }
 
-// ---------- Bloqueo por intentos fallidos (en memoria) ----------
+// ---------- Control de accesos guardado en la base (igual que Trazza) ----------
 // 5 fallos en 15 min bloquean el usuario 15 min. Cuenta aunque el usuario no
-// exista, para no revelar cuales existen. Limite conocido: es por proceso.
-const MAX_FALLOS = 5, VENTANA_MS = 15 * 60 * 1000, BLOQUEO_MS = 15 * 60 * 1000;
-const intentos = new Map();
+// exista, para no revelar cuales existen. Queda en la tabla accesos_rotadores:
+// sobrevive a reinicios de la API y vale aunque corran varias copias.
+// Si la tabla no existe todavia (schema.sql sin correr y sin permiso para
+// crearla), sigue funcionando en memoria y lo avisa en el registro.
+const MAX_FALLOS = 5, VENTANA_MIN = 15, BLOQUEO_MIN = 15;
+const ACCESOS = tabla('accesos_rotadores');
+const HISTORIAL_USUARIOS = tabla('historial_usuarios');
+let enBase = true;
+const memoria = new Map();
 
-export function minutosBloqueo(usuario) {
-  const r = intentos.get(usuario);
-  return r?.hasta > Date.now() ? Math.ceil((r.hasta - Date.now()) / 60000) : 0;
+// Crea las tablas si faltan (es seguro: "if not exists"). Se llama al arrancar.
+export async function asegurarTablasAccesos() {
+  try {
+    await pool.query(`create table if not exists ${ACCESOS} ("Usuario" text primary key, "Fallos" integer not null default 0, "UltimoFallo" timestamptz, "BloqueadoHasta" timestamptz, "UltimoIngreso" timestamptz, "ClaveDebil" text check ("ClaveDebil" in ('Si', 'No')))`);
+    await pool.query(`create table if not exists ${HISTORIAL_USUARIOS} (id text primary key default gen_random_uuid()::text, "Fecha" timestamptz not null default now(), "Admin" text not null, "Accion" text not null, "Usuario" text not null, "Detalle" text)`);
+    enBase = true;
+  } catch (err) {
+    try { await pool.query(`select 1 from ${ACCESOS} limit 1`); enBase = true; } // existen aunque no se puedan crear
+    catch { enBase = false; console.error(`No existe ${ACCESOS}: correr schema.sql. Mientras tanto el bloqueo por intentos funciona en memoria.`, err.message); }
+  }
 }
-export function registrarFallo(usuario) {
-  const ahora = Date.now();
-  const r = intentos.get(usuario);
-  const fallos = r && ahora - r.ultimo < VENTANA_MS ? r.fallos + 1 : 1;
+
+export async function minutosBloqueo(usuario) {
+  if (!enBase) { const r = memoria.get(usuario); return r?.hasta > Date.now() ? Math.ceil((r.hasta - Date.now()) / 60000) : 0; }
+  const { rows } = await pool.query(`select ceil(extract(epoch from ("BloqueadoHasta" - now())) / 60)::int as min from ${ACCESOS} where "Usuario" = $1 and "BloqueadoHasta" > now()`, [usuario]);
+  return rows[0]?.min ? Math.max(1, rows[0].min) : 0;
+}
+
+export async function registrarFallo(usuario) {
+  let fallos;
+  if (!enBase) {
+    const ahora = Date.now(), r = memoria.get(usuario);
+    fallos = r && ahora - r.ultimo < VENTANA_MIN * 60000 ? r.fallos + 1 : 1;
+    memoria.set(usuario, { fallos, ultimo: ahora, hasta: fallos >= MAX_FALLOS ? ahora + BLOQUEO_MIN * 60000 : 0 });
+  } else {
+    // Una sola operación atómica: si el último fallo fue hace más de la ventana, vuelve a empezar
+    const { rows } = await pool.query(
+      `insert into ${ACCESOS} ("Usuario", "Fallos", "UltimoFallo") values ($1, 1, now())
+       on conflict ("Usuario") do update set "Fallos" = case when ${ACCESOS}."UltimoFallo" is null or ${ACCESOS}."UltimoFallo" < now() - interval '${VENTANA_MIN} minutes' then 1 else ${ACCESOS}."Fallos" + 1 end, "UltimoFallo" = now()
+       returning "Fallos"`, [usuario]);
+    fallos = rows[0].Fallos;
+    if (fallos >= MAX_FALLOS) await pool.query(`update ${ACCESOS} set "BloqueadoHasta" = now() + interval '${BLOQUEO_MIN} minutes', "Fallos" = 0 where "Usuario" = $1`, [usuario]);
+  }
   if (fallos >= MAX_FALLOS) {
-    intentos.set(usuario, { fallos: 0, ultimo: ahora, hasta: ahora + BLOQUEO_MS });
     console.warn(`Usuario bloqueado por intentos fallidos: ${usuario}`);
     return { quedan: 0, bloqueado: true };
   }
-  intentos.set(usuario, { fallos, ultimo: ahora, hasta: 0 });
   return { quedan: MAX_FALLOS - fallos, bloqueado: false };
 }
-export function registrarIngreso(usuario) { intentos.delete(usuario); }
+
+// Ingreso correcto: limpia fallos y guarda si la contraseña con la que entró es débil
+export async function registrarIngreso(usuario, debil) {
+  if (!enBase) { memoria.delete(usuario); return; }
+  await pool.query(
+    `insert into ${ACCESOS} ("Usuario", "Fallos", "UltimoIngreso", "ClaveDebil") values ($1, 0, now(), $2)
+     on conflict ("Usuario") do update set "Fallos" = 0, "BloqueadoHasta" = null, "UltimoIngreso" = now(), "ClaveDebil" = excluded."ClaveDebil"`, [usuario, debil ? 'Si' : 'No']);
+}
+
+// El Admin cambió la contraseña (siempre segura) o desbloquea: se limpia el bloqueo
+export async function claveCambiada(usuario) {
+  if (!enBase) { memoria.delete(usuario); return; }
+  await pool.query(`insert into ${ACCESOS} ("Usuario", "Fallos", "ClaveDebil") values ($1, 0, 'No') on conflict ("Usuario") do update set "Fallos" = 0, "BloqueadoHasta" = null, "ClaveDebil" = 'No'`, [usuario]);
+}
+export async function desbloquear(usuario) {
+  if (!enBase) { memoria.delete(usuario); return; }
+  await pool.query(`update ${ACCESOS} set "Fallos" = 0, "BloqueadoHasta" = null where "Usuario" = $1`, [usuario]);
+}
+
+// Estado para la pantalla de Usuarios: { usuario: { bloqueadoHasta, claveDebil, ultimoIngreso } }
+export async function estadoAccesos() {
+  const out = {};
+  if (!enBase) { for (const [u, r] of memoria) if (r.hasta > Date.now()) out[u] = { bloqueadoHasta: new Date(r.hasta).toISOString(), claveDebil: null, ultimoIngreso: null }; return out; }
+  const { rows } = await pool.query(`select "Usuario", case when "BloqueadoHasta" > now() then "BloqueadoHasta" end as hasta, "ClaveDebil", "UltimoIngreso" from ${ACCESOS}`);
+  for (const r of rows) out[r.Usuario] = { bloqueadoHasta: r.hasta, claveDebil: r.ClaveDebil === null ? null : r.ClaveDebil === 'Si', ultimoIngreso: r.UltimoIngreso };
+  return out;
+}
+
+// ---------- Historial de cambios a las cuentas ----------
+export async function registrarCambioUsuario(admin, accion, usuario, detalle = '') {
+  try {
+    await pool.query(`insert into ${HISTORIAL_USUARIOS} ("Admin", "Accion", "Usuario", "Detalle") values ($1, $2, $3, $4)`, [admin, accion, usuario, detalle]);
+  } catch (err) {
+    console.error('No se pudo guardar el historial de usuarios:', err.message);
+  }
+}
+export async function leerHistorialUsuarios(limite = 300) {
+  if (!enBase) return [];
+  const { rows } = await pool.query(`select * from ${HISTORIAL_USUARIOS} order by "Fecha" desc limit $1`, [limite]);
+  return rows;
+}
